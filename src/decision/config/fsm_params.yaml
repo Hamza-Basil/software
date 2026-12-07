@@ -1,12 +1,27 @@
-fsm_node: 
+fsm_node:
   ros__parameters:
+    # Every state a transition can return must be listed here, or the FSM
+    # raises as soon as an opponent shows up. pure_pursuit hands over to
+    # pure_pursuit_trailing / pure_pursuit_overtaking when an opponent is on
+    # the path.
     states:
       - pure_pursuit
-      - gap_following
+      - pure_pursuit_trailing
+      - pure_pursuit_overtaking
     initial_state: pure_pursuit
-    objects_topic: objects
-    output_topic: fsm_state
+    objects_topic: object_centers
+    output_topic: control_selector
+    global_path_topic: global_path
+    overtaking_path_topic: /overtaking_spline/path
+    final_path_topic: pp_path
     trailing_topic: trailing
     odom_topic: /car_state/odom
-    overtaking_allowed_file_path: ""
     fsm_tick_rate: 80.0
+    overtaking_path_timeout: 2.0
+
+    # Where overtaking is allowed: a CSV of x_m,y_m,can_overtake.
+    # Accepts an absolute path or package://<package>/<path inside its share dir>.
+    # Empty means "nowhere", unless overtake_everywhere is true.
+    overtaking_allowed_file_path: ""
+    # Ignore the region CSV and allow overtaking anywhere on the track.
+    overtake_everywhere: false

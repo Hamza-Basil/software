@@ -12,6 +12,7 @@ from nav_msgs.msg import Odometry
 from nav_msgs.msg import Path
 from geometry_msgs.msg import PoseStamped
 
+import os
 import time
 import csv
 from decision.fsm import FSM
@@ -133,6 +134,7 @@ class FSMNode(Node):
         self.declare_parameter("overtaking_path_topic", "overtaking_path")
         self.declare_parameter("final_path_topic", "pp_path")
         self.declare_parameter("overtaking_allowed_file_path", "")
+        self.declare_parameter("overtake_everywhere", False)
         self.declare_parameter("fsm_tick_rate", 80.0)
         self.declare_parameter("overtaking_path_timeout", 5.0)
         self.declare_parameter("state_name_topic", "state_name")
@@ -150,6 +152,7 @@ class FSMNode(Node):
         global_path_topic = self.get_parameter("global_path_topic").value
         overtaking_path_topic = self.get_parameter("overtaking_path_topic").value
         final_path_topic = self.get_parameter("final_path_topic").value
+        self.overtake_everywhere = bool(self.get_parameter("overtake_everywhere").value)
         self.tick_rate = self.get_parameter("fsm_tick_rate").value
         self.overtaking_path_timeout = self.get_parameter("overtaking_path_timeout").value
 
@@ -160,6 +163,7 @@ class FSMNode(Node):
         self.overtaking_path_arrival_time = time.perf_counter()
         self.final_path = self.global_path
         self.__load_overtaking_data(overtaking_allowed_file_path)
+        self.__log_overtaking_status()
 
         self.control_publisher = self.create_publisher(String, control_output_topic, 10)
         self.trailing_topic = self.create_publisher(Bool, trailing_topic, 10)
@@ -212,15 +216,12 @@ class FSMNode(Node):
         closest_distance = float("inf")
 
         for marker in msg.markers[1:]:
-            if closest_object is None:
+            dist_current = (
+                marker.pose.position.x - self.current_position[0]
+            ) ** 2 + (marker.pose.position.y - self.current_position[1]) ** 2
+            if dist_current < closest_distance:
                 closest_object = marker
-            else:
-                dist_current = (
-                    marker.pose.position.x - self.current_position[0]
-                ) ** 2 + (marker.pose.position.y - self.current_position[1]) ** 2
-                if dist_current < closest_distance:
-                    closest_object = marker
-                    closest_distance = dist_current
+                closest_distance = dist_current
 
         _, distance_to_point = self.__get_closest_point(
             self.final_path,
@@ -289,9 +290,38 @@ class FSMNode(Node):
             return "mpc_karim"
         return NotImplemented
 
+    def __resolve_path(self, path):
+        """Expand package://<package>/<relative path> and ~ in a file path."""
+        prefix = "package://"
+        if path.startswith(prefix):
+            package, _, relative = path[len(prefix):].partition("/")
+            from ament_index_python.packages import get_package_share_directory
+
+            return os.path.join(get_package_share_directory(package), relative)
+        return os.path.expanduser(path)
+
+    def __log_overtaking_status(self):
+        if self.overtake_everywhere:
+            self.get_logger().info("overtaking enabled everywhere (overtake_everywhere=true)")
+        elif any(point[2] for point in self.overtaking_allowed):
+            self.get_logger().info("overtaking enabled in the regions from the CSV")
+        else:
+            self.get_logger().warn(
+                "overtaking is DISABLED: no overtaking region loaded. Set "
+                "overtaking_allowed_file_path to a valid CSV or overtake_everywhere to true"
+            )
+
     def __load_overtaking_data(self, overtaking_allowed_file_path):
         if not overtaking_allowed_file_path:
             self.get_logger().warn("no overtaking_allowed_file_path provided")
+            return
+
+        try:
+            overtaking_allowed_file_path = self.__resolve_path(overtaking_allowed_file_path)
+        except Exception as exc:
+            self.get_logger().error(
+                f"failed to resolve overtaking_allowed_file_path {overtaking_allowed_file_path!r}: {exc}"
+            )
             return
 
         try:
@@ -320,6 +350,8 @@ class FSMNode(Node):
         )
 
     def __get_current_overtaking_allowed_point(self):
+        if self.overtake_everywhere:
+            return True
         if not self.overtaking_allowed:
             return False
 
